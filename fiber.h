@@ -7,50 +7,35 @@
 #include <functional>
 #include <ucontext.h>
 
+// Represents the lifecycle state of a fiber
 enum FiberState {
   READY,
   RUNNING,
   FINISHED,
 };
 
+// Core context and state for a single thread of execution
 struct Fiber {
-  ucontext_t ctx;
+  ucontext_t ctx; // Machine state (registers, stack ptr)
   FiberState state;
-  uint8_t *stack;
-  std::function<void()> fn;
-  std::exception_ptr exception;
+  uint8_t *stack;               // Allocated stack memory
+  std::function<void()> fn;     // The payload function
+  std::exception_ptr exception; // Captured exceptions from fn
+
+  ~Fiber() { free(stack); }
 };
-static constexpr size_t STACK_SIZE = 512 * 1024;
-static constexpr size_t PAGE_SIZE = 4096;
+static constexpr size_t STACK_SIZE = 512 * 1024; // 512KB
+static constexpr size_t PAGE_SIZE = 4096;        // Page size for alignment
 
-inline thread_local Fiber *t_running = nullptr;
-inline thread_local ucontext_t *t_main_ctx = nullptr;
+// Globals to track the currently running fiber and the scheduler's base context
+extern thread_local Fiber *t_running;
+extern thread_local ucontext_t *t_sched_ctx;
 
-extern "C" void fiber_trampoline() {
-  Fiber *f = t_running;
-  try {
-    f->fn();
-  } catch (...) {
-    f->exception = std::current_exception();
-  }
-  f->state = FINISHED;
-  swapcontext(&f->ctx, t_main_ctx);
-}
+// Entry point for all newly created fibers
+extern "C" void fiber_trampoline();
 
-inline Fiber *create_fiber(std::function<void()> fn) {
-  Fiber *f = new Fiber();
-  f->fn = std::move(fn);
-  f->state = READY;
-  void *mem;
-  if (getcontext(&f->ctx) != 0 ||
-      posix_memalign(&mem, PAGE_SIZE, STACK_SIZE) != 0) {
-    delete f;
-    throw std::bad_alloc();
-  }
-  f->stack = static_cast<uint8_t *>(mem);
-  f->ctx.uc_stack.ss_sp = f->stack;
-  f->ctx.uc_stack.ss_size = STACK_SIZE;
-  f->ctx.uc_link = nullptr;
-  makecontext(&f->ctx, &fiber_trampoline, 0);
-  return f;
-}
+// Allocates and initializes a new fiber
+Fiber *create_fiber(std::function<void()> fn);
+
+// Cooperatively suspends the current fiber
+void yield();
