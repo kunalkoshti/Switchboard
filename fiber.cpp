@@ -1,7 +1,8 @@
 #include "fiber.h"
+#include <cassert>
 
 thread_local Fiber *t_running = nullptr;
-thread_local ucontext_t *t_sched_ctx = nullptr;
+thread_local FiberContext *t_sched_ctx = nullptr;
 
 // Bridges raw C ucontext with C++ lambdas and handles cleanup
 extern "C" void fiber_trampoline() {
@@ -12,7 +13,28 @@ extern "C" void fiber_trampoline() {
     f->exception = std::current_exception();
   }
   f->state = FINISHED;
-  swapcontext(&f->ctx, t_sched_ctx);
+  fiber_switch(&f->fctx, t_sched_ctx);
+}
+
+void prime_fiber_context(Fiber *f) {
+  uint64_t *sp = reinterpret_cast<uint64_t *>(f->stack + STACK_SIZE);
+  // Align to 16 bytes, then subtract 8 for the "return address" slot (currently
+  // isn't necessary as we are using posix_memalign for stack with
+  // PAGE_SIZE=4096 but still added if any other stack allocation method is
+  // used)
+  sp = reinterpret_cast<uint64_t *>((reinterpret_cast<uint64_t>(sp) & ~15ULL) -
+                                    8);
+  // Place the trampoline address as the "return address"
+  *sp = reinterpret_cast<uint64_t>(&fiber_trampoline);
+
+  f->fctx.rsp = reinterpret_cast<uint64_t>(sp);
+  f->fctx.rbp = 0;
+  f->fctx.rbx = 0;
+  f->fctx.r12 = 0;
+  f->fctx.r13 = 0;
+  f->fctx.r14 = 0;
+  f->fctx.r15 = 0;
+  f->fctx.rip = reinterpret_cast<uint64_t>(&fiber_trampoline);
 }
 
 Fiber *create_fiber(std::function<void()> fn) {
@@ -23,25 +45,19 @@ Fiber *create_fiber(std::function<void()> fn) {
 
   // Allocate page-aligned memory for the stack (needed for mprotect guard pages
   // later)
-  if (getcontext(&f->ctx) != 0 ||
-      posix_memalign(&mem, PAGE_SIZE, STACK_SIZE) != 0) {
+  if (posix_memalign(&mem, PAGE_SIZE, STACK_SIZE) != 0) {
     delete f;
     throw std::bad_alloc();
   }
   f->stack = static_cast<uint8_t *>(mem);
 
-  // Set up the context to point to our newly allocated stack
-  f->ctx.uc_stack.ss_sp = f->stack;
-  f->ctx.uc_stack.ss_size = STACK_SIZE;
-  f->ctx.uc_link = nullptr; // Manual termination in trampoline
-
-  // Point the context's instruction pointer to our trampoline
-  makecontext(&f->ctx, &fiber_trampoline, 0);
+  prime_fiber_context(f);
   return f;
 }
 
 void yield() {
+  assert(t_running != nullptr && "yield() called from outside a fiber!");
+  assert(t_sched_ctx != nullptr && "yield() called before scheduler started!");
   t_running->state = READY;
-  swapcontext(&t_running->ctx,
-              t_sched_ctx); // Switch back to the scheduler loop
+  fiber_switch(&t_running->fctx, t_sched_ctx);
 }
