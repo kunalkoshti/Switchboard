@@ -2,6 +2,8 @@
 
 #include "fiber.h"
 #include <deque>
+#include <exception>
+#include <functional>
 #include <vector>
 
 // Central cooperative execution loop that manages many fibers on one OS thread
@@ -14,6 +16,5 @@ private:
   std::deque<Fiber *> ready_;
   std::vector<std::exception_ptr>
       exceptions_; // Collects crashes from finished fibers
-  ucontext_t
-      sched_ctx_; // "Home base" context representing the main thread/loop
+  FiberContext sched_ctx_;
 };
