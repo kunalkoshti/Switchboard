@@ -1,8 +1,11 @@
 #include "scheduler.h"
-
 #include <cassert>
+#include <csignal>
 #include <cstdio>
+#include <mutex>
 #include <stdexcept>
+
+static constexpr size_t ALT_STACK_SIZE = 65536;
 
 thread_local Fiber *t_running = nullptr;
 thread_local Scheduler *t_scheduler = nullptr;
@@ -18,6 +21,45 @@ extern "C" void fiber_trampoline() {
   }
   f->state = FINISHED;
   t_scheduler->fiber_exit();
+}
+
+static void segment_fault_handler(int sig, siginfo_t *si, void *unused) {
+  if (t_running != nullptr) {
+    uintptr_t fault_addr = reinterpret_cast<uintptr_t>(si->si_addr);
+    uintptr_t stack_bottom = reinterpret_cast<uintptr_t>(t_running->stack);
+
+    if (fault_addr >= stack_bottom && fault_addr < stack_bottom + PAGE_SIZE) {
+      fprintf(stderr, "\n[FATAL] Fiber Stack Overflow Detected!\n");
+      fprintf(stderr,
+              "[FATAL] Fiber exceeded its %zuKB stack limit"
+              " and hit the guard page.\n",
+              STACK_SIZE / 1024);
+      abort();
+    }
+  }
+  fprintf(stderr, "[FATAL] Segmentation fault at address %p\n", si->si_addr);
+  abort();
+}
+
+static void setup_signal_handler() {
+  static uint8_t alt_stack_mem[ALT_STACK_SIZE];
+  stack_t alt_stack;
+  alt_stack.ss_sp = alt_stack_mem;
+  alt_stack.ss_size = ALT_STACK_SIZE;
+  alt_stack.ss_flags = 0;
+  if (sigaltstack(&alt_stack, nullptr) != 0) {
+    perror("sigaltstack");
+    abort();
+  }
+
+  struct sigaction sa;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sa.sa_sigaction = segment_fault_handler;
+  sigemptyset(&sa.sa_mask);
+  if (sigaction(SIGSEGV, &sa, nullptr) != 0) {
+    perror("sigaction");
+    abort();
+  }
 }
 
 void Scheduler::prime_fiber_context(Fiber *f) {
@@ -42,6 +84,8 @@ void Scheduler::prime_fiber_context(Fiber *f) {
 }
 
 void Scheduler::run() {
+  static std::once_flag sig_flag;
+  std::call_once(sig_flag, setup_signal_handler);
   t_scheduler = this;
 
   while (!ready_.empty()) {
@@ -97,7 +141,6 @@ void Scheduler::yield_blocked() {
   Fiber *prev = t_running;
   t_running = nullptr;
   fiber_switch(&prev->fctx, &sched_ctx_);
-  waiting_count_--;
 }
 
 void Scheduler::fiber_exit() {
@@ -114,6 +157,7 @@ void Scheduler::spawn(std::function<void()> fn) {
 }
 
 void Scheduler::enqueue(Fiber *f) {
+  waiting_count_--;
   f->state = READY;
   ready_.push_back(f);
 }
