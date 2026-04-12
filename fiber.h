@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
+#include <sys/mman.h>
 
 // Represents the lifecycle state of a fiber
 enum FiberState {
@@ -41,6 +42,7 @@ struct Fiber {
     Fiber *f = new Fiber();
     f->fn = std::move(fn);
     f->state = READY;
+    f->stack = nullptr;
     void *mem;
 
     // Allocate page-aligned memory for the stack (needed for mprotect guard
@@ -50,9 +52,13 @@ struct Fiber {
       throw std::bad_alloc();
     }
     f->stack = static_cast<uint8_t *>(mem);
+    mprotect(f->stack, PAGE_SIZE, PROT_NONE);
 
     return f;
   }
 
-  ~Fiber() { free(stack); }
+  ~Fiber() {
+    mprotect(stack, PAGE_SIZE, PROT_READ | PROT_WRITE);
+    free(stack);
+  }
 };
