@@ -5,15 +5,13 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
-#include <ucontext.h>
-
-class Scheduler;
 
 // Represents the lifecycle state of a fiber
 enum FiberState {
   READY,
   RUNNING,
   FINISHED,
+  BLOCKED,
 };
 
 struct FiberContext {
@@ -26,8 +24,6 @@ struct FiberContext {
   uint64_t r15; // offset 48
   uint64_t rip; // offset 56
 };
-
-extern "C" void fiber_switch(FiberContext *old_ctx, FiberContext *new_ctx);
 
 // Core context and state for a single thread of execution
 struct Fiber {
@@ -44,6 +40,3 @@ static constexpr size_t PAGE_SIZE = 4096;        // Page size for alignment
 
 // Allocates and initializes a new fiber
 Fiber *create_fiber(std::function<void()> fn);
-
-// Cooperatively suspends the current fiber
-void yield();
