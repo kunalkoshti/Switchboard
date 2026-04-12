@@ -108,7 +108,7 @@ void Scheduler::fiber_exit() {
 }
 
 void Scheduler::spawn(std::function<void()> fn) {
-  Fiber *f = create_fiber(fn);
+  Fiber *f = Fiber::create_fiber(fn);
   prime_fiber_context(f);
   ready_.push_back(f);
 }
